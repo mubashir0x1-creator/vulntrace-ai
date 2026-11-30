@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: vulntrace-ai
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: APP_ENV
+        value: production
+      - key: VULNTRACE_SECRET_KEY
+        generateValue: true
+      - key: NEON_DATABASE_URL
+        sync: false
+      - key: RATELIMIT_STORAGE_URI
+        fromService:
+          type: keyvalue
+          name: vulntrace-rate-limit
+          property: connectionString
+
+  - type: keyvalue
+    name: vulntrace-rate-limit
+    plan: free
+    region: oregon
+    ipAllowList: []
+    maxmemoryPolicy: allkeys-lru

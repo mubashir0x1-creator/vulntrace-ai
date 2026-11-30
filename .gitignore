@@ -1,0 +1,17 @@
+# Local databases and backups
+database/vulntrace.db
+backups/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+dist/
+build/

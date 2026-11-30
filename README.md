@@ -1,292 +1,99 @@
 # VulnTrace AI
 
-Evidence-first security finding triage, AI-assisted analysis, remediation verification, and human-controlled resolution.
+VulnTrace AI is an evidence-led vulnerability triage prototype. It parses supported JSON security reports, applies deterministic severity/risk analysis, groups duplicates, stores findings, and provides advisory AI analysis and human-controlled verification.
 
-## Overview
+## One-command Windows setup
 
-VulnTrace AI is a Flask + SQLite cybersecurity application designed to transform structured security reports into actionable security findings.
+1. Extract this ZIP into a new folder (do not overwrite your existing project folder).
+2. Open PowerShell in that folder.
+3. Run:
 
-The system combines deterministic security analysis with a local AI analysis layer powered by Ollama and Qwen 2.5 1.5B.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
 
-The deterministic security engine remains the source of truth for risk scoring, evidence quality, severity, and finding prioritization. The AI layer provides advisory assistance for understanding findings, explaining potential impact, identifying possible root causes, suggesting remediation, and providing verification guidance.
+The script creates a Python virtual environment, installs dependencies, asks for the Neon connection string without displaying it, generates a Flask secret, saves both in a local `.env` file, validates the existing Neon schema and records, and starts the app. The `.env` file is excluded from Git.
 
-## Workflow
+**The setup is read-only against Neon.** It does not create, alter, delete, import, or overwrite tables or records. It accepts additional unrelated tables such as `playing_with_neon` and validates the six VulnTrace tables used by the application.
 
-Security Report
-↓
-JSON Parser
-↓
-Finding Normalization
-↓
-Deterministic Security Analysis
-↓
-Evidence Quality + Risk Score
-↓
-Duplicate Detection
-↓
-SQLite Storage
-↓
-Dashboard / Reports / Triage
-↓
-Local Qwen AI Analysis
-↓
-Remediation
-↓
-Verification Evidence
-↓
-Needs Review
-↓
-Human Resolution
+## Existing Neon database
 
-## Core Features
+This package is designed to connect to an already initialized VulnTrace Neon database. Do not run `migrate_to_postgres.py migrate` against a database that already contains VulnTrace tables. That migration command is only for a genuinely empty target database.
 
-- JSON security report import
-- Finding parsing and normalization
-- Deterministic risk scoring
-- Evidence quality assessment
-- Confidence tracking
-- Duplicate detection and grouping
-- Security triage queue
-- Finding detail pages
-- Local AI analysis using Ollama and Qwen
-- Cached AI analysis
-- Remediation guidance
-- Verification evidence submission
-- Needs Review workflow
-- Human-controlled resolution
-- SQLite database storage
-- User registration and authentication
+To re-check the connection and schema later:
 
-## Deterministic Security Analysis
+```powershell
+.\.venv\Scripts\python.exe setup_neon.py
+```
 
-VulnTrace AI uses deterministic application logic to analyze security findings.
+The validator prints table counts and checks for orphaned report/finding relationships. It never prints usernames, password hashes, or the connection string.
 
-The system tracks:
+## Manual setup
 
-- Severity
-- Confidence
-- Evidence quality
-- Risk score
-- Duplicate groups
-- Finding priority
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python setup_neon.py
+python app.py
+```
 
-The deterministic engine remains independent from the AI layer.
+## AI analysis
 
-This allows the core security analysis to remain reproducible and auditable.
+The AI layer currently uses an Ollama-compatible `/api/generate` endpoint. For local use, install/start Ollama and pull the configured model. Defaults are:
 
-## Local AI Layer
+```powershell
+ollama pull qwen2.5:1.5b
+ollama serve
+```
 
-VulnTrace AI uses a locally running Qwen model through Ollama.
+Set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, and `OLLAMA_TIMEOUT_SECONDS` in `.env` if your endpoint/model differs. If Ollama is unavailable, deterministic findings and the rest of the app remain available, but AI explanations and AI-assisted verification will be unavailable. A cloud deployment needs a reachable private AI endpoint; `127.0.0.1` on a cloud host refers to that host, not your laptop.
 
-Model:
+## Security controls included
 
-Qwen 2.5 1.5B
+- Session-bound CSRF protection for POST/PUT/PATCH/DELETE requests.
+- Logout uses POST and requires authentication.
+- HttpOnly and SameSite=Lax session cookies; Secure cookies when `APP_ENV=production` and HTTPS is used.
+- Login and registration rate limits.
+- Production startup refuses the in-memory rate-limit store; configure `RATELIMIT_STORAGE_URI` with managed Redis/Valkey.
+- Required `VULNTRACE_SECRET_KEY`; generated automatically for local setup.
+- 1 MB request upload cap, JSON report parsing, ownership checks on report/finding routes, and a database health endpoint at `/health`.
+- PostgreSQL connections require TLS (`sslmode=require`). Normal app requests use a process-local Psycopg connection pool (1 warm minimum connection, up to 5 per worker) instead of opening a new TLS connection for every request. Setup and migration utilities continue to use standalone connections.
 
-Runtime:
+## Production deployment requirements
 
-Ollama
+This ZIP prepares and runs the app locally against Neon. It does not deploy the app to a hosting provider or create third-party accounts. Before public production use, configure these provider secrets:
 
-The AI layer provides:
+- `VULNTRACE_SECRET_KEY` (unique random secret)
+- `APP_ENV=production`
+- `NEON_DATABASE_URL`
+- `RATELIMIT_STORAGE_URI` (managed Redis/Valkey URL)
+- `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS` (reachable private inference service)
 
-- Finding summary
-- Potential impact
-- Root-cause interpretation
-- Remediation guidance
-- Verification guidance
-- AI confidence
+Use the included `Procfile` with a Python WSGI host. Configure HTTPS and the provider's health check to `GET /health`.
 
-The AI layer is designed to avoid:
+## Payments / monetization
 
-- Inventing evidence
-- Inventing affected assets
-- Changing the deterministic risk score
-- Claiming unsupported vulnerabilities
-- Automatically resolving security findings
+No payment gateway is wired into this codebase. A real payment integration requires a payment-provider account, product/price configuration, webhook secret, and verified webhook handling. Do not accept payments until those pieces are implemented and tested.
 
-## AI Caching
-
-Finding-level AI analysis is cached in the SQLite database.
-
-Cached analyses use:
-
-- analysis_type = finding_ai
-- source = ollama
-
-Caching prevents the local AI model from running every time the same finding is opened.
-
-The project also includes a pre_cache_ai.py script that can generate missing AI analyses before a demonstration.
+## Tests
 
 Run:
 
-    python pre_cache_ai.py
+```powershell
+.\.venv\Scripts\python.exe -m compileall -q .
+.\.venv\Scripts\python.exe -m unittest discover -v
+```
 
-## Remediation and Verification
+The tests cover report parsing, deterministic risk scoring, duplicate-key normalization, import limits, the database adapter, migration preflight, CSRF enforcement, and key public routes. GitHub Actions runs the same checks on Python 3.12 for pushes and pull requests to `main`. A passing suite does not replace testing against your actual Neon project and hosting provider.
 
-VulnTrace AI separates remediation from verification.
+## Import validation limits
 
-A finding follows this lifecycle:
-
-OPEN
-↓
-Submit Verification Evidence
-↓
-NEEDS REVIEW
-↓
-Human Review
-↓
-RESOLVED
-
-AI does not automatically resolve findings.
-
-A user must submit verification evidence and explicitly resolve the finding after review.
-
-Verification information is stored in SQLite to maintain an auditable history.
-
-## Technology Stack
-
-- Python
-- Flask
-- SQLite
-- HTML
-- CSS
-- Jinja Templates
-- Werkzeug
-- Ollama
-- Qwen 2.5 1.5B
-
-## Project Structure
-
-    .
-    ├── app.py
-    ├── helpers.py
-    ├── requirements.txt
-    ├── pre_cache_ai.py
-    ├── .gitignore
-    │
-    ├── database/
-    │   ├── schema.sql
-    │   └── vulntrace.db
-    │
-    ├── sample_reports/
-    │   └── demo_report.json
-    │
-    ├── services/
-    │   ├── ai_analyzer.py
-    │   ├── analyzer.py
-    │   └── parser.py
-    │
-    ├── static/
-    │   └── styles.css
-    │
-    └── templates/
-        ├── dashboard.html
-        ├── finding.html
-        ├── index.html
-        ├── layout.html
-        ├── login.html
-        ├── register.html
-        ├── report.html
-        ├── reports.html
-        ├── triage.html
-        └── upload.html
-
-## Installation
-
-Create a Python virtual environment:
-
-    python -m venv .venv
-
-Activate the environment:
-
-    source .venv/bin/activate
-
-Install the required dependencies:
-
-    pip install -r requirements.txt
-
-## Configuration
-
-Set the Flask secret key as an environment variable:
-
-    export VULNTRACE_SECRET_KEY="your-local-secret"
-
-Do not commit the secret key to the repository.
-
-## Ollama Setup
-
-Install Ollama and pull the required model:
-
-    ollama pull qwen2.5:1.5b
-
-Start the Ollama server:
-
-    ollama serve
-
-## Running the Application
-
-Start the Flask application:
-
-    python app.py
-
-Then open the application in a browser:
-
-    http://127.0.0.1:5000
-
-## Pre-Caching AI Analysis
-
-Before a demonstration, missing AI analyses can be generated using:
-
-    python pre_cache_ai.py
-
-Already cached findings are skipped.
-
-## Demonstration Flow
-
-A typical demonstration can follow this sequence:
-
-1. Open the Dashboard.
-2. Review security assessment statistics.
-3. Open the Triage queue.
-4. Select a high-priority finding.
-5. Review the finding description and evidence.
-6. Review severity, confidence, evidence quality, and risk score.
-7. Review duplicate information.
-8. View the local Qwen AI analysis.
-9. Review remediation guidance.
-10. Submit verification evidence.
-11. Review the NEEDS REVIEW state.
-12. Review the verification information.
-13. Explicitly resolve the finding.
-14. Confirm the final RESOLVED state.
-
-## Security Design Principles
-
-### Evidence First
-
-Security analysis should be grounded in the evidence supplied by the security report.
-
-### Deterministic Risk
-
-Risk scoring and evidence-related calculations are handled by deterministic application logic.
-
-### AI as an Advisory Layer
-
-AI assists with interpretation and remediation guidance but does not replace the deterministic security analysis engine.
-
-### Human-Controlled Resolution
-
-AI does not automatically close security findings. Resolution requires explicit human action.
-
-### Auditable Workflow
-
-Finding analysis and verification information are persisted in SQLite so that the workflow can be reviewed later.
-
-## Goal
-
-VulnTrace AI demonstrates how deterministic cybersecurity analysis and local AI assistance can work together in an evidence-first security workflow.
-
-The project connects:
-
-Finding → Understanding → Remediation → Verification → Resolution
-
-while keeping important security decisions deterministic, auditable, and under human control.
+- JSON upload size: 1 MB
+- Findings per report: 500
+- Title: 300 characters
+- Description: 10,000 characters
+- Evidence: 20,000 characters
+- Asset: 1,000 characters
+- New usernames: 3-32 ASCII letters, numbers, `_` or `-`
+- New passwords: minimum 12 characters (existing accounts are not affected)
