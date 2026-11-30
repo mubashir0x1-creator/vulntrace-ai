@@ -157,8 +157,8 @@
                     </h2>
 
                     <p class="text-secondary mb-0">
-                        Local Qwen analysis grounded in the supplied
-                        finding evidence and deterministic risk data.
+                        Cached local analysis is shown when available.
+                        Finding pages do not launch AI automatically, keeping navigation responsive.
                     </p>
 
                 </div>
@@ -296,7 +296,8 @@
 
                 <div class="alert alert-secondary mt-4 mb-0">
 
-                    AI analysis is not available for this finding.
+                    No cached AI analysis is available. Deterministic severity, risk score,
+                    evidence, and finding details remain available without running a local model.
 
                 </div>
 
@@ -380,6 +381,7 @@
                 ) }}"
                 class="mt-4"
             >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                 <div class="mb-3">
 
@@ -483,6 +485,7 @@
                                 ) }}"
                                 class="mt-3"
                             >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                                 <button
                                     type="submit"

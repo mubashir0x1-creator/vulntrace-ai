@@ -17,6 +17,7 @@
     </p>
 
     <form method="post" class="mt-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
         <div class="mb-3">
 
@@ -33,8 +34,12 @@
                 type="text"
                 class="form-control"
                 autocomplete="username"
+                minlength="3"
+                maxlength="32"
+                pattern="[A-Za-z0-9_-]+"
                 required
             >
+            <small class="text-secondary">3-32 characters: letters, numbers, underscores, or hyphens.</small>
 
         </div>
 
@@ -54,8 +59,11 @@
                 type="password"
                 class="form-control"
                 autocomplete="new-password"
+                minlength="12"
+                maxlength="256"
                 required
             >
+            <small class="text-secondary">Use at least 12 characters.</small>
 
         </div>
 

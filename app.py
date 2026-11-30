@@ -9,11 +9,16 @@
 from pathlib import Path
 import json
 import os
-import sqlite3
+import re
 from functools import wraps
+from datetime import timedelta
+from dotenv import load_dotenv
+import hmac
+import secrets
 
 from flask import (
     Flask,
+    abort,
     flash,
     redirect,
     render_template,
@@ -21,13 +26,17 @@ from flask import (
     session,
     url_for,
 )
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
+from db import DATABASE, INTEGRITY_ERRORS, get_db, using_postgres
 from services.parser import parse_report
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
 from services.analyzer import analyze_findings
-from services.ai_analyzer import analyze_finding
 
 
 # =========================================================
@@ -36,40 +45,71 @@ from services.ai_analyzer import analyze_finding
 
 app = Flask(__name__)
 
-app.config["SECRET_KEY"] = os.environ.get(
-    "VULNTRACE_SECRET_KEY"
-)
+app.config["SECRET_KEY"] = os.environ.get("VULNTRACE_SECRET_KEY")
 
 if not app.config["SECRET_KEY"]:
     raise RuntimeError(
-        "VULNTRACE_SECRET_KEY environment variable is not set."
+        "Set VULNTRACE_SECRET_KEY before starting VulnTrace AI."
     )
 
-app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
+_is_production = os.environ.get("APP_ENV", "development").lower() == "production"
+app.config.update(
+    MAX_CONTENT_LENGTH=1 * 1024 * 1024,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=_is_production,
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    SESSION_REFRESH_EACH_REQUEST=False,
+)
+
+# Use Redis/Valkey in production so limits are shared across Gunicorn workers.
+# The in-memory fallback is intended for local development only.
+_rate_limit_storage = os.environ.get("RATELIMIT_STORAGE_URI", "memory://")
+if _is_production and _rate_limit_storage.startswith("memory://"):
+    raise RuntimeError(
+        "Production requires RATELIMIT_STORAGE_URI pointing to Redis/Valkey; "
+        "in-memory limits are not shared across workers."
+    )
+
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    storage_uri=_rate_limit_storage,
+    default_limits=[],
+)
+
+
+def csrf_token():
+    """Return a per-session CSRF token for HTML forms."""
+    token = session.get("_csrf_token")
+    if token is None:
+        token = secrets.token_urlsafe(32)
+        session["_csrf_token"] = token
+    return token
+
+
+@app.context_processor
+def inject_template_security_helpers():
+    return {"csrf_token": csrf_token}
+
+
+@app.before_request
+def enforce_csrf_protection():
+    """Reject state-changing requests without a valid session CSRF token."""
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return None
+
+    expected = session.get("_csrf_token")
+    supplied = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        abort(400, description="Invalid or missing CSRF token.")
+    return None
 
 BASE_DIR = Path(__file__).resolve().parent
-
-DATABASE = BASE_DIR / "database" / "vulntrace.db"
 
 DEMO_REPORT = BASE_DIR / "sample_reports" / "demo_report.json"
 
 ALLOWED_EXTENSIONS = {"json"}
-
-
-# =========================================================
-# DATABASE
-# =========================================================
-
-def get_db():
-    """Open the SQLite database."""
-
-    connection = sqlite3.connect(DATABASE)
-
-    connection.row_factory = sqlite3.Row
-
-    connection.execute("PRAGMA foreign_keys = ON")
-
-    return connection
 
 
 def ensure_database_schema():
@@ -78,7 +118,18 @@ def ensure_database_schema():
     database already exists.
     """
 
+    if using_postgres():
+        raise RuntimeError(
+            "PostgreSQL schema setup is explicit; use migrate_to_postgres.py."
+        )
+
+    first_run = not DATABASE.exists()
     db = get_db()
+
+    if first_run:
+        db.executescript(
+            (BASE_DIR / "database" / "schema.sql").read_text(encoding="utf-8")
+        )
 
     columns = {
         row["name"]
@@ -272,7 +323,7 @@ def save_report(
     in their duplicate group.
     """
 
-    cursor = db.execute(
+    report_id = db.insert_id(
         """
         INSERT INTO reports
             (user_id, name, source_format)
@@ -284,8 +335,6 @@ def save_report(
             source_format,
         ),
     )
-
-    report_id = cursor.lastrowid
 
     first_finding_by_key = {}
 
@@ -301,7 +350,7 @@ def save_report(
             duplicate_key
         )
 
-        cursor = db.execute(
+        finding_id = db.insert_id(
             """
             INSERT INTO findings
             (
@@ -337,8 +386,6 @@ def save_report(
                 1,
             ),
         )
-
-        finding_id = cursor.lastrowid
 
         if duplicate_of is None:
 
@@ -408,6 +455,7 @@ def index():
     "/register",
     methods=["GET", "POST"],
 )
+@limiter.limit("3 per hour", methods=["POST"])
 def register():
     """Create a new account."""
 
@@ -429,24 +477,24 @@ def register():
         )
 
         if not username:
+            flash("Username is required.")
+            return render_template("register.html")
 
-            flash(
-                "Username is required."
-            )
-
-            return render_template(
-                "register.html"
-            )
+        if not re.fullmatch(r"[A-Za-z0-9_-]{3,32}", username):
+            flash("Username must be 3-32 characters and use only letters, numbers, underscores, or hyphens.")
+            return render_template("register.html")
 
         if not password:
+            flash("Password is required.")
+            return render_template("register.html")
 
-            flash(
-                "Password is required."
-            )
+        if len(password) < 12:
+            flash("Use a password with at least 12 characters.")
+            return render_template("register.html")
 
-            return render_template(
-                "register.html"
-            )
+        if len(password) > 256:
+            flash("Password is too long.")
+            return render_template("register.html")
 
         if password != confirmation:
 
@@ -468,7 +516,7 @@ def register():
 
         try:
 
-            cursor = db.execute(
+            user_id = db.insert_id(
                 """
                 INSERT INTO users
                     (username, password_hash)
@@ -482,7 +530,7 @@ def register():
 
             db.commit()
 
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS:
 
             db.close()
 
@@ -494,12 +542,10 @@ def register():
                 "register.html"
             )
 
-        user_id = cursor.lastrowid
-
         db.close()
 
         session.clear()
-
+        session.permanent = True
         session["user_id"] = user_id
 
         flash(
@@ -523,6 +569,7 @@ def register():
     "/login",
     methods=["GET", "POST"],
 )
+@limiter.limit("5 per minute", methods=["POST"])
 def login():
     """Log an existing user in."""
 
@@ -588,7 +635,7 @@ def login():
             )
 
         session.clear()
-
+        session.permanent = True
         session["user_id"] = user["id"]
 
         return redirect(
@@ -604,7 +651,8 @@ def login():
 # LOGOUT
 # =========================================================
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
+@login_required
 def logout():
     """Log the user out."""
 
@@ -1004,106 +1052,6 @@ def upload_report():
 
 
 # =========================================================
-# DEMO REPORT
-# =========================================================
-
-@app.route(
-    "/reports/demo",
-    methods=["POST"],
-)
-@login_required
-def load_demo_report():
-    """Load the built-in demonstration report."""
-
-    if not DEMO_REPORT.exists():
-
-        flash(
-            "The demonstration report could not be found."
-        )
-
-        return redirect(
-            url_for("reports")
-        )
-
-    try:
-
-        with DEMO_REPORT.open(
-            "r",
-            encoding="utf-8",
-        ) as file:
-
-            data = json.load(file)
-
-    except (
-        OSError,
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-    ):
-
-        flash(
-            "The demonstration report could not be read."
-        )
-
-        return redirect(
-            url_for("reports")
-        )
-
-    try:
-
-        findings = parse_report(
-            data
-        )
-
-        findings = analyze_findings(
-            findings
-        )
-
-    except ValueError as error:
-
-        flash(
-            f"Demo report error: {error}"
-        )
-
-        return redirect(
-            url_for("reports")
-        )
-
-    if not findings:
-
-        flash(
-            "The demonstration report contains no findings."
-        )
-
-        return redirect(
-            url_for("reports")
-        )
-
-    db = get_db()
-
-    report_id = save_report(
-        db=db,
-        user_id=session["user_id"],
-        name="VulnTrace Demo Assessment",
-        source_format="Built-in Demo",
-        findings=findings,
-    )
-
-    db.close()
-
-    flash(
-        f"Demo report loaded successfully with "
-        f"{len(findings)} finding(s)."
-    )
-
-    return redirect(
-        url_for(
-            "view_report",
-            report_id=report_id,
-        )
-    )
-
-
-# =========================================================
 # REPORT DETAILS
 # =========================================================
 
@@ -1261,7 +1209,7 @@ def view_finding(finding_id):
     """
     Display one security finding with local AI analysis.
 
-    Finding-level AI analysis is cached in SQLite.
+    Finding-level AI analysis is cached in the configured database.
     """
 
     db = get_db()
@@ -1313,30 +1261,14 @@ def view_finding(finding_id):
 
     finding_data = dict(finding)
 
+    # Never invoke local AI synchronously on a GET request.
+    # A cached result may be displayed; otherwise the page stays lightweight.
     ai_analysis = get_cached_ai_analysis(
         db,
         finding_id,
     )
 
     ai_error = None
-
-    if ai_analysis is None:
-
-        try:
-
-            ai_analysis = analyze_finding(
-                finding_data
-            )
-
-            save_ai_analysis(
-                db,
-                finding_id,
-                ai_analysis,
-            )
-
-        except Exception as error:
-
-            ai_error = str(error)
 
     verification_history = db.execute(
         """
@@ -1437,36 +1369,9 @@ def submit_verification(finding_id):
 
     finding_data = dict(finding)
 
-    verification_prompt_data = {
-        "finding": finding_data,
-        "verification_evidence": evidence,
-    }
-
+    # Keep evidence submission fast and independent from local model availability.
+    # Reviewers can assess evidence manually; no synchronous AI call is made here.
     ai_assessment = None
-
-    try:
-
-        ai_result = analyze_finding(
-            verification_prompt_data
-        )
-
-        ai_assessment = json.dumps(
-            ai_result,
-            ensure_ascii=False,
-        )
-
-    except Exception as error:
-
-        ai_assessment = json.dumps(
-            {
-                "error": str(error),
-                "message": (
-                    "AI verification assessment was unavailable. "
-                    "Manual review is required."
-                ),
-            },
-            ensure_ascii=False,
-        )
 
     db.execute(
         """
@@ -1612,16 +1517,32 @@ def resolve_verification(
     )
 
 
+@app.route("/health", methods=["GET"])
+def health():
+    """Minimal deployment health check; does not expose configuration."""
+    db = None
+    try:
+        db = get_db()
+        db.execute("SELECT 1").fetchone()
+        return {"status": "ok"}, 200
+    except Exception as exc:
+        # Keep provider details (which can contain connection metadata) out of logs.
+        app.logger.warning("VulnTrace health check failed: %s", type(exc).__name__)
+        return {"status": "unavailable"}, 503
+    finally:
+        if db is not None:
+            db.close()
+
+
 # =========================================================
 # DATABASE INITIALIZATION
 # =========================================================
-
-ensure_database_schema()
-
 
 # =========================================================
 # RUN
 # =========================================================
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    if not using_postgres():
+        ensure_database_schema()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")), debug=False)

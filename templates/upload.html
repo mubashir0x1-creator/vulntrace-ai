@@ -32,6 +32,7 @@
         method="post"
         enctype="multipart/form-data"
     >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
         <div class="mb-4">
 
@@ -68,32 +69,6 @@
         </button>
 
     </form>
-
-
-    <div class="divider">
-        OR
-    </div>
-
-
-    <form
-        method="post"
-        action="{{ url_for('load_demo_report') }}"
-    >
-
-        <button
-            type="submit"
-            class="btn btn-outline-light w-100"
-        >
-            Load Built-in Demo Report
-        </button>
-
-    </form>
-
-
-    <p class="text-secondary small mt-3 mb-0">
-        The demo report is stored inside the VulnTrace project and does
-        not require a file from your computer.
-    </p>
 
 
     <a

@@ -92,12 +92,10 @@
                 </a>
 
 
-                <a
-                    href="{{ url_for('logout') }}"
-                    class="btn btn-danger btn-sm ms-3"
-                >
-                    Logout
-                </a>
+                <form method="post" action="{{ url_for('logout') }}" class="ms-3">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-danger btn-sm">Logout</button>
+                </form>
 
 
             {% else %}
