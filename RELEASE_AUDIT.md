@@ -12,5 +12,7 @@
 - Added adapter tests for pooled checkout/return, idempotent close, and lazy bounded pool creation.
 
 ## Verification status
-- Core and regression unit tests can run locally with `python -m pytest -v`.
-- This package has not been verified against a live Neon database or deployed production environment. Do not describe it as production-tested until those environment checks are completed.
+- Local regression suite: 27 tests passed with `python -m pytest -v`.
+- Live Neon connection and schema validation: passed with `setup_neon.py`; existing records were preserved and row counts and relational integrity checks were confirmed.
+- Application smoke test against Neon: dashboard and Triage loaded, and a demo report import completed (5 raw findings, 4 unique, 1 duplicate).
+- Render production deployment and deployed-environment verification: pending. Do not describe the release as production-deployed until those checks are completed.
